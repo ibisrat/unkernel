@@ -300,7 +300,15 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 		try {
 			await screen(vm).waitFor(PROMPT);
 			const held: Array<WeakRef<Uint8Array>> = [];
-			for (let i = 0; i < 2; i++) await vm.snapshot({ commit: (s) => { held.push(new WeakRef(s.memory)); }, hold: () => "continue" });
+			await vm.snapshot({ commit: (s) => { held.push(new WeakRef(s.memory)); }, hold: () => "continue" });
+			// A hold that waits for the user listens to its signal: that listener must not outlive the hold either.
+			await vm.snapshot({
+				commit: (s) => { held.push(new WeakRef(s.memory)); },
+				hold: (s, signal) => {
+					signal.addEventListener("abort", () => void s.memory.length, { once: true });
+					return "continue";
+				},
+			});
 			for (let i = 0; i < 50 && held.some((r) => r.deref()); i++) {
 				await new Promise((r) => setTimeout(r, 20));
 				gc();

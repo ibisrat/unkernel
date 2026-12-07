@@ -380,7 +380,7 @@ export class Kernel {
 	onStage: (stage: BootStage, detail?: MemoryStage | ExitResult) => void;
 	/** Settles with the first exit (halt, panic, trap, fatal, stop). */
 	exited: Promise<ExitResult>;
-	/** Aborted at the exit ("the kernel has ended (reason)"): the signal a held snapshot's hold gets. */
+	/** Aborted at the exit ("the kernel has ended (reason)"); a held snapshot's hold gets a signal tied to it until it decides. */
 	exitSignal: AbortSignal;
 	/** Record the exit (the first one wins). */
 	exit!: (res: ExitResult) => void;
@@ -1111,23 +1111,24 @@ export class Kernel {
 		cancel();
 		if (w.hold && !this.result) {
 			// Stored: no timeout from here on; the hold's own decision, or the kernel's end. A reaction on
-			// `exited` here would keep this snapshot until the exit, so the listener goes once the hold decides.
-			const signal = this.exitSignal;
-			let ended = (): void => {};
+			// `exited` would keep this snapshot until the exit, and so would a listener the hold leaves on a
+			// signal that lives as long as the kernel: the hold gets a signal of its own, tied to the exit
+			// only until it decides.
+			const exit = this.exitSignal;
+			const held = new AbortController();
+			const ended = (): void => held.abort(exit.reason);
+			exit.addEventListener("abort", ended, { once: true });
 			let how: string;
 			try {
 				how = String(await Promise.race([
-					Promise.resolve().then(() => w.hold!(snap, signal)),
-					new Promise<"ended">((resolve) => {
-						ended = () => resolve("ended");
-						signal.addEventListener("abort", ended, { once: true });
-					}),
+					Promise.resolve().then(() => w.hold!(snap, held.signal)),
+					new Promise<"ended">((resolve) => held.signal.addEventListener("abort", () => resolve("ended"), { once: true })),
 				]));
 			} catch (e) {
 				this.log(`[host] snapshot: the hold failed (${(e as Error)?.message ?? e}); stopping at the snapshot`);
 				how = "stop";
 			} finally {
-				signal.removeEventListener("abort", ended);
+				exit.removeEventListener("abort", ended);
 			}
 			if (how === "continue" && !this.result) {
 				this.#leaveHold(heldAt);
