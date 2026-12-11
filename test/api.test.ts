@@ -3153,13 +3153,13 @@ console.log(stdout.trim());
 			if (i > 200) assert.fail("the guest's first write did not arrive");
 			await new Promise((r) => setTimeout(r, 25));
 		}
-		// Plain snapshot(): no commit, the mounts are mounted. A busy point (a request in flight) rejects: try again.
+		// Plain snapshot(): no commit, the mounts are mounted. A busy point (a request or vsock packets in flight) rejects: try again.
 		let snap: Awaited<ReturnType<typeof vm.snapshot>> | undefined;
 		for (let i = 0; !snap; i++) {
 			try {
 				snap = sdk.decodeSnapshot(sdk.encodeSnapshot(await vm.snapshot({ stop: true })));
 			} catch (e) {
-				if (i >= 20 || !/host file system/.test((e as Error).message)) throw e;
+				if (i >= 20 || !/host file system|in flight/.test((e as Error).message)) throw e;
 			}
 		}
 		assert.equal((await vm.exited).kind, "stopped");
@@ -3249,13 +3249,13 @@ console.log(stdout.trim());
 			if (i > 100) assert.fail("the held-back read did not finish");
 			await new Promise((r) => setTimeout(r, 50));
 		}
-		// Not stopped: the machine runs on after the snapshot, on the same mount.
+		// Not stopped: the machine runs on after the snapshot, on the same mount. The exec()s above may leave vsock packets in flight: try again.
 		let snap: Awaited<ReturnType<typeof vm.snapshot>> | undefined;
 		for (let i = 0; !snap; i++) {
 			try {
 				snap = sdk.decodeSnapshot(sdk.encodeSnapshot(await vm.snapshot()));
 			} catch (e) {
-				if (i >= 20 || !/host file system/.test((e as Error).message)) throw e;
+				if (i >= 20 || !/host file system|in flight/.test((e as Error).message)) throw e;
 			}
 		}
 		assert.equal(await Promise.race([vm.exited.then(() => "exited"), new Promise((r) => setTimeout(r, 100, "running"))]), "running", "the kernel runs on");
