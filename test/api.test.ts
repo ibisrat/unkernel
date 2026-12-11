@@ -3513,7 +3513,8 @@ console.log(stdout.trim());
 
 		// Timed out: the signal aborts, the guest's monotonic clock jumped by the wait, its wall clock is the host's.
 		let aborted = false;
-		const u1 = await uptime(), h1 = performance.now();
+		// The host's interval starts before the guest's first read: a late answer to it must not shorten the interval.
+		const h1 = performance.now(), u1 = await uptime();
 		const e3 = await vm.snapshot({ commitTimeoutMs: 1500, commit: (_s, signal) => new Promise(() => signal.addEventListener("abort", () => { aborted = true; })) })
 			.catch((e: unknown) => e);
 		const u2 = await uptime(), h2 = performance.now();
@@ -3601,7 +3602,8 @@ console.log(stdout.trim());
 		let wallAhead = 0;
 		if (kernel) kernel.wallClock = () => Date.now() + wallAhead;
 		await sh("echo kw-hold-mark > /dev/kmsg");
-		const u1 = Number((await sh("cut -d' ' -f1 /proc/uptime")).trim()), h1 = performance.now();
+		// h0 and h2 are taken outside the guest's two reads (the upper bound), h1 and heldS's end between them (the lower one).
+		const h0 = performance.now(), u1 = Number((await sh("cut -d' ' -f1 /proc/uptime")).trim()), h1 = performance.now();
 		const n1 = await m.counter();
 		let bytes: Uint8Array | undefined, during: { sync?: boolean; syncMs?: number; second?: string } = {};
 		const snap = await m.quietly({
@@ -3638,8 +3640,8 @@ console.log(stdout.trim());
 		assert.equal((await sh("echo $X")).trim(), "kept");
 		// Clocks: the monotonic clock moved on by the hold (and, inline, by the wall clock's lag); the wall clock is the host's.
 		const u2 = Number((await sh("cut -d' ' -f1 /proc/uptime")).trim()), h2 = performance.now();
-		const span = (h2 - h1) / 1000 + lagMs / 1000;
-		assert.ok(u2 - u1 >= heldS - 1 + lagMs / 1000 && u2 - u1 <= span + 1, `guest uptime +${(u2 - u1).toFixed(1)} s over ${((h2 - h1) / 1000).toFixed(1)} s held ${heldS.toFixed(1)} s, lag ${lagMs / 1000} s`);
+		const span = (h2 - h0) / 1000 + lagMs / 1000;
+		assert.ok(u2 - u1 >= heldS - 1 + lagMs / 1000 && u2 - u1 <= span + 1, `guest uptime +${(u2 - u1).toFixed(1)} s over ${((h2 - h0) / 1000).toFixed(1)} s held ${heldS.toFixed(1)} s, lag ${lagMs / 1000} s`);
 		const skew = Number((await sh("date +%s")).trim()) - (Date.now() + lagMs) / 1000;
 		assert.ok(Math.abs(skew) < 3, `guest wall clock off by ${skew.toFixed(1)} s`);
 		// Timers that expired meanwhile have fired; RCU, NOHZ and the rest said nothing (an SMP stall would come within 21 s).
