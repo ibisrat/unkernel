@@ -1417,7 +1417,7 @@ export async function bootLocalKernel(
 			gpu: !!opts.gpu,
 			gpuBackend: opts.gpuBackend ?? graphics?.createGpuBackend?.(),
 			vsock: !!vopt,
-			onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
+			onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => { if (vsock.receive(pkt)) kernel.hostWork = true; }),
 			onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
 			shm: !!opts.shm,
 			serialPorts: nSerial,

@@ -1365,6 +1365,11 @@ parts that are easy to get wrong.
   refused guest connect is ECONNRESET.
 - User callbacks run from a microtask, never inside the kernel's import.
   Packets from the guest are copies.
+- Inline, a packet that somebody may wait for lets the host's event loop
+  run before the guest's next task (`Kernel.hostWork`; kernel.md, The
+  host's turn). That leaves out a credit update when no write waits for
+  it, and data after 16 packets in a row on a connection that the host
+  sent nothing back on: a program's output, which turns only slow down.
 - Do not feed a throughput test from busybox `head -c`: it copies a byte
   at a time (~22 MiB/s by itself).
 - Test: `test/api.test.ts` (inline and worker) with
