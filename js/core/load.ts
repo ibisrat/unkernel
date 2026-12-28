@@ -204,7 +204,8 @@ function withProgress(r: Response, url: string, opts: LoadOptions, headers?: Hea
 				return;
 			}
 			if (chunk.done) {
-				report(loaded, true);
+				// An abort can end a body instead of failing it.
+				if (!opts.signal?.aborted) report(loaded, true);
 				c.close();
 				return;
 			}
