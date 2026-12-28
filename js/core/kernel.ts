@@ -1357,6 +1357,28 @@ export class Kernel {
 		if (w) w();
 	}
 
+	/** wasm_switch_to: `prev` is parked, run `next`. */
+	runTask(prev: bigint, next: bigint, isNew: boolean): void {
+		if (isNew) {
+			// A parked task resumes on a fresh stack too (park.c): drop
+			// its old one, which never runs again.
+			dropStack(this.resumers, next);
+			queueMicrotask(() => {
+				this.retFromFork(prev, next).then(
+					() => this.fatal("task returned from ret_from_fork"),
+					(e) => this.onTrap(e));
+			});
+		} else {
+			const resume = this.resumers.get(next);
+			if (!resume) {
+				this.fatal(`switch to unknown task 0x${next.toString(16)}`);
+			} else {
+				this.resumers.delete(next);
+				resume(prev);
+			}
+		}
+	}
+
 	imports(): WebAssembly.Imports {
 		const k = this;
 		const unkernel: Record<string, unknown> = {
@@ -1393,24 +1415,7 @@ export class Kernel {
 				const parked = prevDead
 					? stackDropped()
 					: new Promise<bigint>((r) => k.resumers.set(prev, r));
-				if (isNew) {
-					// A parked task resumes on a fresh stack too (park.c): drop
-					// its old one, which never runs again.
-					dropStack(k.resumers, next);
-					queueMicrotask(() => {
-						k.retFromFork(prev, next).then(
-							() => k.fatal("task returned from ret_from_fork"),
-							(e) => k.onTrap(e));
-					});
-				} else {
-					const resume = k.resumers.get(next);
-					if (!resume) {
-						k.fatal(`switch to unknown task 0x${next.toString(16)}`);
-					} else {
-						k.resumers.delete(next);
-						resume(prev);
-					}
-				}
+				k.runTask(prev, next, !!isNew);
 				return parked;
 			}),
 		};
