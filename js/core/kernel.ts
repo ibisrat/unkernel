@@ -407,9 +407,10 @@ export class Kernel {
 	resumers: Map<bigint, Resolver>;
 	/**
 	 * The guest gave the host something that goes on in the host's event
-	 * loop (a vsock packet), so the next task switch lets the loop run once
-	 * first. The guest task that waits for the answer sleeps by then, and a
-	 * busy one would run up to 20 ms, until its yield, before the loop does.
+	 * loop (a vsock packet, an shm answer), so the next task switch lets the
+	 * loop run once first. The guest task that waits for the host sleeps by
+	 * then, and a busy one would run up to 20 ms, until its yield, before the
+	 * loop does.
 	 */
 	hostWork = false;
 	onStage: (stage: BootStage, detail?: MemoryStage | ExitResult) => void;
@@ -600,7 +601,7 @@ export class Kernel {
 		this.vsock = new VsockDevice({ enabled: opts.vsock, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_VSOCK), onPacket: opts.onVsockPacket, onInit: opts.onVsockInit });
 		this.syncReports = WebAssembly.Module.imports(opts.module).some((i) => i.module === "unkernel" && i.name === "wasm_sync_end");
 		this.shm = new ShmDevice({
-			enabled: opts.shm, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_SHM),
+			enabled: opts.shm, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_SHM), onReply: () => { this.hostWork = true; },
 			driver: WebAssembly.Module.imports(opts.module).some((i) => i.module === "unkernel" && i.name === "wasm_driver_shm_init"),
 		});
 		this.virtio = new VirtioHost({ memory: () => this.memory, raise: () => this.raiseIrq(IRQ_VIRTIO), log: this.log });

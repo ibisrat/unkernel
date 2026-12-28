@@ -4667,6 +4667,24 @@ describe("api: the host runs before the guest's next task when the guest sent it
 		assert.ok(stats.hostTurns - before - beside >= 5, "the turns did not come back once the other machine was idle");
 	});
 
+	test("shm: open() has its answer before a busy task runs up to its yield", { skip: !kernelHasShm && "the kernel under test has no kwshm" }, async (t) => {
+		const vm = await boot(t, { log: () => {}, shm: true });
+		assert.ok(vm instanceof sdk.KernelInstance);
+		assert.equal((await vm.exec("sh", ["-c", "echo hi > /dev/shm/x; while :; do :; done > /dev/null 2>&1 < /dev/null &"])).exitCode, 0);
+		const { shm, stats } = vm.kernel, { onAttach } = shm;
+		let attached = -1, late = 0;
+		shm.onAttach = (info) => {
+			attached = stats.yields;
+			onAttach?.(info);
+		};
+		for (let i = 0; i < 10; i++) {
+			const file = await vm.shm!.open("x");
+			if (stats.yields !== attached) late++;
+			await file.close();
+		}
+		assert.ok(late <= 3, `${late} of 10 answers came after the kernel had yielded`);
+	});
+
 	for (const isNew of [false, true]) test(`stop() in that turn: ${isNew ? "a new" : "the next"} task never runs, and the memory is garbage collected`, async () => {
 		setFlagsFromString("--expose-gc");
 		const gc = runInNewContext("gc") as () => void;
