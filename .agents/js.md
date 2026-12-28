@@ -1754,9 +1754,10 @@ parts that are easy to get wrong.
     do not work on a mount.
   - Files the guest creates get the backend's gid, not the guest's.
 - Benchmark: `node test/9p-bench.ts [--worker] [--no-jit] [--node]
-  [--quick]` (MemoryFs or nodeFs, tmpfs as baseline, 16 MiB files, a
-  workload of `find | wc`, `tar | wc` and `ls -lR` over 30 x 100 small
-  files). 2026-11-15, x86 host, Node 24, JIT on, MemoryFs unless noted;
+  [--quick] [--busy]` (MemoryFs or nodeFs, tmpfs as baseline, 16 MiB files,
+  a workload of `find | wc`, `tar | wc` and `ls -lR` over 30 x 100 small
+  files; `--busy` runs it all beside a guest loop that never sleeps).
+  2026-11-15, x86 host, Node 24, JIT on, MemoryFs unless noted;
   RT = 9p round trips:
 
   | run | stat µs (RT) | open+close µs (RT) | cat µs (RT) | ls -l 1000, cold/warm ms | read bs=128k / 4k MB/s | write 1M MB/s | create µs | workload ms (RT) |
@@ -1767,8 +1768,12 @@ parts that are easy to get wrong.
 
   The same workload takes about 720 ms on tmpfs. One round trip is about
   50 µs inline and 100 µs in a worker; run to run the throughput columns
-  vary by about 20 %. The 4k read is a cache hit. Plain `cache=readahead`
-  without metatimeout took about twice the round trips and time.
+  vary by about 20 %. The 4k read is a cache hit. With `--busy --quick`
+  the workload's 24.7k round trips took 9.4 s inline and 12.5 s with
+  nodeFs (2026-12-28, another x86 host, Node 26); each would wait for the
+  kernel's 20 ms yield without the host's turn (kernel.md). Plain
+  `cache=readahead` without metatimeout took about twice the round trips
+  and time.
 - Rejected: `cache=mmap` with the `sync` mount flag (shared writable mmap
   through CACHE_WRITEBACK) cost as many round trips as plain readahead,
   wrote no faster, created files more slowly, and loses mapped writes on
