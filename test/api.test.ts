@@ -4826,6 +4826,34 @@ test("worker mode: messages where SharedArrayBuffer cannot be used (a page that 
 	assert.equal(sdk.sharedMemoryAvailable(), true);
 });
 
+// Not with the others: it replaces globalThis.fetch and WebAssembly.compileStreaming.
+test("loadKernelModule() compiles the Response that fetch() returned, whose compiled code Chrome keeps between visits, and rebuilds one only where it must", async (t) => {
+	const wasm = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0);
+	const answers = { "application/wasm": wasm, "application/octet-stream": wasm, "gzip as application/wasm": gzipSync(wasm) };
+	const fetched: Response[] = [], compiled: unknown[] = [];
+	const { compileStreaming } = WebAssembly;
+	t.mock.method(globalThis, "fetch", async (url: string) => {
+		const name = decodeURIComponent(new URL(url).pathname.slice(1)) as keyof typeof answers;
+		fetched.push(new Response(answers[name], { headers: { "content-type": name.split(" ").at(-1)! } }));
+		return fetched.at(-1);
+	});
+	t.mock.method(WebAssembly, "compileStreaming", async (r: Response) => {
+		compiled.push(r);
+		return compileStreaming(r);
+	});
+	const load = async (name: keyof typeof answers, signal?: AbortSignal) => {
+		let loaded = 0;
+		assert.ok(await sdk.loadKernelModule(`http://kernel.test/${encodeURIComponent(name)}`, { signal, onProgress: (p) => { loaded = p.done ? p.loaded : 0; } }) instanceof WebAssembly.Module, name);
+		assert.equal(loaded, answers[name].length, `${name}: the last event has every byte`);
+		return compiled.at(-1) === fetched.at(-1);
+	};
+	assert.equal(await load("application/wasm"), true);
+	assert.equal(await load("application/wasm", new AbortController().signal), true, "with a signal, as createKernel() passes one");
+	assert.equal(await load("application/octet-stream"), false, "compileStreaming() refuses this type");
+	assert.equal(await load("gzip as application/wasm"), false);
+	assert.equal(compiled.length, 4);
+});
+
 test("sound ring: the owner delivers states and PCM in the kernel's order, whatever the messages' timing", async () => {
 	const { SoundBridge } = await import("../js/core/worker-devices.ts");
 	const { SoundRingWriter, createSoundRing } = await import("../js/core/sound-ring.ts");
