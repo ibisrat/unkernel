@@ -743,6 +743,35 @@ test("Wisp backend: the room in the WebSocket fits the uplink", async () => {
 	});
 });
 
+test("a guest's upload through Wisp stops while the server reads nothing, and all of it arrives later", async () => {
+	await withWisp(async (b, seen) => {
+		const { stack, out } = mkStack(b);
+		const [ip] = await b.lookup("sink.test"), dst = ip4(ip!);
+		stack.send(tcp(40008, dst, 80, 0, 0, 2, undefined, [2, 4, 0x05, 0xb4, 1, 3, 3, 7]));
+		await until(() => out.length === 1);
+		const ack = (out.shift()!.seq! + 1) >>> 0;
+		stack.send(tcp(40008, dst, 80, 1, ack, 16));
+		await until(() => seen.hosts.length === 1);
+		seen.socket!.pause();
+
+		const LIMIT = 32 << 20, chunk = new Uint8Array(65000);
+		let sent = 0, edge = 65535, moved = Date.now();
+		const send = () => {
+			for (const r of out.splice(0)) edge = Math.max(edge, r.ack! - 1 + (r.win! << 4));
+			for (; sent + chunk.length <= Math.min(edge, LIMIT); sent += chunk.length) {
+				stack.send(tcp(40008, dst, 80, 1 + sent, ack, 16, chunk));
+				moved = Date.now();
+			}
+		};
+		await until(() => { send(); return Date.now() - moved > 200; }, 10000);
+		assert.ok(sent < LIMIT / 2, `${sent} bytes sent`);
+
+		seen.socket!.resume();
+		await until(() => { send(); return sent + chunk.length > LIMIT && seen.sunk === sent; }, 30000);
+		stack.close();
+	}, 1000);
+});
+
 test("Wisp backend: closing with data still waiting drops that data only", async () => {
 	await withHeldWisp(1000, async (b, ws) => {
 		const gone = collect(b, "192.0.2.1", 80), kept = collect(b, "192.0.2.2", 80);

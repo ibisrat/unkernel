@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { createServer, type AddressInfo } from "node:net";
 import { createServer as createHttpServer } from "node:http";
+import type { Duplex } from "node:stream";
 import { NetStack, ip4, type NetBackend } from "../js/core/net.ts";
 import { wispBackend, type WispBackend } from "../js/core/net-wisp.ts";
 import { acceptWebSocket, type TestWebSocket } from "./ws-server.ts";
@@ -171,38 +172,42 @@ export async function echoTest(backend: NetBackend): Promise<void> {
 
 /**
  * A minimal Wisp v1 server: CONNECT to "echo.test" echoes DATA and closes
- * (reason 0x02) after "bye"; any other host is refused (0x44). The credit is
- * tiny, so the client has to wait for CONTINUE. A UDP stream (seen as
+ * (reason 0x02) after "bye", to "sink.test" counts it; any other host is
+ * refused (0x44). The credit is tiny unless given, so the client has to wait
+ * for CONTINUE. `seen.socket` is what the server reads. A UDP stream (seen as
  * "udp:HOST:PORT") echoes each datagram, with no CONTINUE and no close.
  */
-export async function withWisp(fn: (b: WispBackend, seen: { hosts: string[]; packets: number }, url: string) => Promise<void>): Promise<void> {
-	const CREDIT = 2;
-	const seen = { hosts: [] as string[], packets: 0 };
+export async function withWisp(fn: (b: WispBackend, seen: { hosts: string[]; packets: number; sunk: number; socket?: Duplex }, url: string) => Promise<void>, credits = 2): Promise<void> {
+	const credit = new Uint8Array(Uint32Array.of(credits).buffer);
+	const seen = { hosts: [] as string[], packets: 0, sunk: 0, socket: undefined as Duplex | undefined };
 	const http = createHttpServer((_req, res) => res.writeHead(404).end());
 	http.on("upgrade", (req, socket, head) => {
+		seen.socket = socket;
 		const pkt = (type: number, id: number, payload: ArrayLike<number>) => {
 			const b = Buffer.alloc(5 + payload.length);
 			b[0] = type; b.writeUInt32LE(id, 1); b.set(payload, 5);
 			return b;
 		};
-		const udp = new Set<number>();
+		const udp = new Set<number>(), sinks = new Set<number>();
 		const ws: TestWebSocket = acceptWebSocket(req, socket, head, (m) => {
 			const id = m.readUInt32LE(1);
 			if (m[0] === 0x01) {
 				const host = m.subarray(8).toString();
 				if (m[5] === 0x02) udp.add(id);
 				seen.hosts.push(`${m[5] === 0x02 ? "udp:" : ""}${host}:${m.readUInt16LE(6)}`);
-				if (host !== "echo.test") ws.send(pkt(0x04, id, [0x44]));
+				if (host === "sink.test") sinks.add(id);
+				else if (host !== "echo.test") ws.send(pkt(0x04, id, [0x44]));
 			} else if (m[0] === 0x02) {
 				seen.packets++;
 				const data = m.subarray(5);
-				ws.send(pkt(0x02, id, data));
+				if (sinks.has(id)) seen.sunk += data.length;
+				else ws.send(pkt(0x02, id, data));
 				if (udp.has(id)) return;
-				ws.send(pkt(0x03, id, [CREDIT, 0, 0, 0]));
+				ws.send(pkt(0x03, id, credit));
 				if (data.toString().endsWith("bye")) ws.send(pkt(0x04, id, [0x02]));
 			}
 		}, () => {});
-		ws.send(pkt(0x03, 0, [CREDIT, 0, 0, 0]));
+		ws.send(pkt(0x03, 0, credit));
 	});
 	await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
 	const url = `ws://127.0.0.1:${(http.address() as AddressInfo).port}/`;
@@ -211,6 +216,7 @@ export async function withWisp(fn: (b: WispBackend, seen: { hosts: string[]; pac
 		await fn(b, seen, url);
 	} finally {
 		b.close();
+		seen.socket?.destroy();
 		http.closeAllConnections();
 		http.close();
 	}
