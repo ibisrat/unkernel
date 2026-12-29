@@ -2721,11 +2721,14 @@ parts that are easy to get wrong.
 - `wispBackend()` multiplexes connections and UDP flows (stream type 2,
   one DATA packet per datagram, no credit) over one WebSocket to a Wisp v1
   server. The connections, and all flows as one, send in turn, up to
-  64 KiB each, while the WebSocket buffers less than 512 KiB. The rest
-  waits: in its connection, which closes the guest's window, or as
-  datagrams, dropped past 1 MiB. The server's credit alone does not bound
-  an upload: a CONTINUE resets it whatever is still on its way, and what
-  the WebSocket holds is ahead of everything else. Bun's `bufferedAmount`
+  64 KiB each, while the WebSocket has room. The rest waits: in its
+  connection, which closes the guest's window, or as datagrams, dropped
+  past 1 MiB. The server's credit alone does not bound an upload: a
+  CONTINUE resets it whatever is still on its way, and what the WebSocket
+  holds is ahead of everything else. The room (32 KiB to 4 MiB) fits the
+  uplink and the timer that looks at `bufferedAmount` (once a second or
+  less in a hidden tab, on the page's thread): a fixed one would be
+  seconds of a slow uplink or stall a fast one. Bun's `bufferedAmount`
   stays 0, so nothing waits for room there. The SDK names no server: the
   caller passes one (the page's is `web/src/net.ts` DEFAULT_WISP_SERVERS,
   web.md). With several URLs, all are opened at once and the first

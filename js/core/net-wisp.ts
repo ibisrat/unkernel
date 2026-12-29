@@ -60,7 +60,7 @@ export interface WispBackend extends NetBackend {
 const RETRY_MS = 5000;
 const HANDSHAKE_TIMEOUT_MS = 10000;
 const MAX_PACKET = 64 * 1024;          // coalesce guest segments up to this size
-const WS_HIGH = 512 * 1024;            // WebSocket bytes buffered past which data waits
+const ROOM_MIN = 32 * 1024, ROOM_MAX = 4 << 20; // bounds of the WebSocket bytes buffered past which data waits
 const UDP_HIGH = 1 << 20;              // bytes of UDP waiting past which datagrams are dropped
 const WS_LOOK_MS = 4;                  // a WebSocket has no event for room in its buffer
 const TYPE_TCP = 0x01, TYPE_UDP = 0x02;
@@ -146,6 +146,8 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 		onSent() {},
 	};
 	let flushing = false, lookTimer: ReturnType<typeof setTimeout> | undefined;
+	// Fits the uplink: doubles when the WebSocket ran empty while data waited, halves while it stays more than half full.
+	let room = ROOM_MIN, full = false;
 
 	/** Have flush() send what `s` has. */
 	function queue(s: Sender): void {
@@ -164,10 +166,13 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 	function flush(): void {
 		flushing = false;
 		if (ws?.readyState !== 1) return waiting.clear(); // closing: Node's drops data without counting it in bufferedAmount
+		if (full && !ws.bufferedAmount) room = Math.min(room * 2, ROOM_MAX);
+		full = false;
 		const sent = new Set<Sender>();
 		for (const s of waiting) {
-			if (ws.bufferedAmount >= WS_HIGH) {
-				lookTimer ??= setTimeout(() => { lookTimer = undefined; flush(); }, WS_LOOK_MS);
+			if (ws.bufferedAmount >= room) {
+				full = true;
+				lookTimer ??= setTimeout(look, WS_LOOK_MS);
 				break;
 			}
 			waiting.delete(s);
@@ -177,6 +182,13 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 			if (s.canSend()) waiting.add(s); // behind the others: the loop comes back to it
 		}
 		for (const s of sent) s.onSent();
+	}
+
+	/** Look at the WebSocket again, and shrink the room if little has left. */
+	function look(): void {
+		lookTimer = undefined;
+		if (ws && ws.bufferedAmount > room / 2) room = Math.max(room / 2, ROOM_MIN);
+		flush();
 	}
 
 	// With several URLs, all are tried at once and the first to complete the

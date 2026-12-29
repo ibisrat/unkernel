@@ -716,6 +716,33 @@ test("Wisp backend: UDP takes turns too: an upload does not drop it, and a flood
 	});
 });
 
+test("Wisp backend: the room in the WebSocket fits the uplink", async () => {
+	await withHeldWisp(1e6, async (b, ws) => {
+		const up = collect(b, "192.0.2.1", 80), KIB = 1024;
+		for (let i = 0; i < 400; i++) up.h.write(new Uint8Array(64 * KIB));
+
+		// A fast uplink: all of it has left at every look.
+		let largest = 0;
+		const drain = setInterval(() => { largest = Math.max(largest, ws.bufferedAmount); ws.bufferedAmount = 0; }, 1);
+		try { await until(() => largest >= 4096 * KIB); } finally { clearInterval(drain); }
+		assert.ok(largest <= (4096 + 65) * KIB, `${largest} bytes`);
+
+		// A slow one: the WebSocket stays full, until 32 KiB are enough to stop at.
+		let sent = -1;
+		for (let i = 0; i < 100 && ws.sent.length !== sent; i++) {
+			ws.bufferedAmount = 5000 * KIB;
+			await new Promise((r) => setTimeout(r, 50));
+			sent = ws.sent.length;
+			ws.bufferedAmount = 32 * KIB;
+			await new Promise((r) => setTimeout(r, 20));
+		}
+		assert.equal(ws.sent.length, sent);
+		ws.bufferedAmount = 31 * KIB;
+		await until(() => ws.sent.length === sent + 1);
+		assert.ok(up.h.buffered > 0);
+	});
+});
+
 test("Wisp backend: closing with data still waiting drops that data only", async () => {
 	await withHeldWisp(1000, async (b, ws) => {
 		const gone = collect(b, "192.0.2.1", 80), kept = collect(b, "192.0.2.2", 80);
