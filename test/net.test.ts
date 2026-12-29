@@ -19,7 +19,7 @@ import { fetchRoutes } from "../js/core/net-fetch.ts";
 import { buildNet, coreDevices } from "../js/core/devices.ts";
 import { directBackend } from "../js/node/net.ts";
 import { acceptWebSocket } from "./ws-server.ts";
-import { GUEST, GUEST_MAC, collect, csum, echoTest, eth, ipv4, mkStack, parse, tcp, udp, until, withWisp } from "./net-helpers.ts";
+import { GUEST, GUEST_MAC, collect, csum, echoTest, eth, ipv4, mkStack, parse, tcp, udp, until, withHeldWisp, withWisp } from "./net-helpers.ts";
 
 test("Internet checksum covers short and full-size packets at an odd offset", () => {
 	const bytes = Uint8Array.from({ length: 65537 }, (_, i) => (i * 73 + (i >>> 8)) & 255);
@@ -638,6 +638,17 @@ test("Wisp backend: close() during the handshake gives up at once", async () => 
 		silent.closeAllConnections();
 		silent.close();
 	}
+});
+
+test("Wisp backend: connections take turns, a packet each", async () => {
+	await withHeldWisp(100, async (b, ws) => {
+		const big = collect(b, "192.0.2.1", 80), small = collect(b, "192.0.2.2", 80);
+		for (let i = 0; i < 4; i++) big.h.write(new Uint8Array(64 * 1024));
+		small.h.write(new Uint8Array(1));
+		await until(() => { ws.bufferedAmount = 0; return ws.sent.length === 5; });
+		assert.deepEqual(ws.sent.map((p) => p.id), [1, 2, 1, 1, 1]);
+		assert.equal(big.h.buffered, 0);
+	});
 });
 
 test("Wisp handshake headers: none by default, `headers` sent as given", async () => {

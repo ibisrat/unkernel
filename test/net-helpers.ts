@@ -216,6 +216,41 @@ export async function withWisp(fn: (b: WispBackend, seen: { hosts: string[]; pac
 	}
 }
 
+/** A WebSocket to a Wisp server that grants `credit` packets. What is sent stays in bufferedAmount until the test takes it out. */
+export class HeldWebSocket {
+	bufferedAmount = 0;
+	/** The DATA packets sent: stream id and size. */
+	readonly sent: Array<{ id: number; bytes: number }> = [];
+	onmessage?: (e: { data: ArrayBuffer }) => void;
+	onclose?: () => void;
+	constructor(credit: number) {
+		queueMicrotask(() => this.grant(0, credit));
+	}
+	grant(id: number, credit: number): void {
+		const b = new DataView(new ArrayBuffer(9));
+		b.setUint8(0, 0x03); b.setUint32(1, id, true); b.setUint32(5, credit, true);
+		this.onmessage?.({ data: b.buffer });
+	}
+	send(p: Uint8Array): void {
+		this.bufferedAmount += p.length;
+		if (p[0] === 0x02) this.sent.push({ id: new DataView(p.buffer).getUint32(1, true), bytes: p.length - 5 });
+	}
+	close(): void { this.onclose?.(); }
+}
+
+/** A Wisp backend over a HeldWebSocket. */
+export async function withHeldWisp(credit: number, fn: (b: WispBackend, ws: HeldWebSocket) => Promise<void>): Promise<void> {
+	const real = globalThis.WebSocket, ws = new HeldWebSocket(credit);
+	globalThis.WebSocket = function () { return ws; } as unknown as typeof WebSocket;
+	const b = wispBackend("ws://held.test/");
+	try {
+		await fn(b, ws);
+	} finally {
+		b.close();
+		globalThis.WebSocket = real;
+	}
+}
+
 export const collect = (b: NetBackend, host: string, port: number) => {
 	let resolveClose!: (e: Error | null) => void;
 	const r = {

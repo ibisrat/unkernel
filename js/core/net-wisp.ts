@@ -90,10 +90,12 @@ interface Stream {
 	out: Uint8Array[];
 	outBytes: number;
 	done: boolean;
-	scheduled: boolean;
 	open: boolean;
 	closed(err: Error | null): void;
 	pump(): void;
+	/** Something to send, and the credit for it. */
+	canSend(): boolean;
+	sendTurn(ws: WebSocket): void;
 }
 
 /**
@@ -118,6 +120,23 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 	// nameToIp is kept in order of last use (lookup or connect), oldest first.
 	const touch = (name: string, ip: number) => { nameToIp.delete(name); nameToIp.set(name, ip); };
 	let connecting: WebSocket[] = [];   // sockets racing for the handshake
+	const waiting = new Set<Stream>();  // TCP streams with something to send, in the order of their turns
+	let flushing = false;
+
+	/** Send what waits, each stream in turn. */
+	function flush(): void {
+		flushing = false;
+		if (!ws) return waiting.clear();
+		const sent = new Set<Stream>();
+		for (const st of waiting) {
+			waiting.delete(st);
+			if (!st.canSend()) continue;
+			st.sendTurn(ws);
+			sent.add(st);
+			if (st.canSend()) waiting.add(st); // behind the others: the loop comes back to it
+		}
+		for (const st of sent) if (!st.done) st.ev.onDrain();
+	}
 
 	// With several URLs, all are tried at once and the first to complete the
 	// handshake (the stream 0 CONTINUE) wins; the others are closed.
@@ -203,33 +222,35 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 		const name = isIPv4(host) ? ipToName.get(ip4(host)) ?? host : host;
 		if (name !== host) touch(name, ip4(host));
 		const st: Stream = {
-			ev, udp, credit: 0, out: [], outBytes: 0, done: false, scheduled: false, open: false,
+			ev, udp, credit: 0, out: [], outBytes: 0, done: false, open: false,
 			closed(err) {
 				if (st.done) return;
 				st.done = true;
 				streams.delete(id);
 				ev.onClose(err);
 			},
-			// Send queued guest data as DATA packets while credit lasts.
+			canSend: () => st.open && !st.done && st.out.length > 0 && st.credit > 0,
+			// Have flush() send the queued guest data while credit lasts (datagrams go out at once).
 			pump() {
-				st.scheduled = false;
-				if (!st.open || st.done || !ws) return;
-				if (udp) { for (const d of st.out.splice(0)) ws.send(packet(0x02, id, d)); return; }
-				const before = st.outBytes;
-				while (st.out.length && st.credit > 0) {
-					let n = 0, k = 0;
-					while (k < st.out.length && n + st.out[k]!.length <= MAX_PACKET) n += st.out[k++]!.length;
-					if (k === 0) { n = st.out[0]!.length; k = 1; }
-					const p = new Uint8Array(5 + n);
-					p[0] = 0x02;
-					new DataView(p.buffer).setUint32(1, id, true);
-					let o = 5;
-					for (const c of st.out.splice(0, k)) { p.set(c, o); o += c.length; }
-					ws.send(p);
-					st.credit--;
-					st.outBytes -= n;
-				}
-				if (st.outBytes < before) ev.onDrain();
+				if (udp) { if (st.open && !st.done && ws) for (const d of st.out.splice(0)) ws.send(packet(0x02, id, d)); return; }
+				if (!st.canSend()) return;
+				waiting.add(st);
+				if (!flushing) { flushing = true; queueMicrotask(flush); }
+			},
+			/** Send the oldest data as one DATA packet. */
+			sendTurn(ws) {
+				let n = 0, k = 0;
+				while (k < st.out.length && n + st.out[k]!.length <= MAX_PACKET) n += st.out[k++]!.length;
+				if (k === 0) { n = st.out[0]!.length; k = 1; }
+				const chunks = st.out.splice(0, k);
+				st.outBytes -= n;
+				const p = new Uint8Array(5 + n);
+				p[0] = 0x02;
+				new DataView(p.buffer).setUint32(1, id, true);
+				let o = 5;
+				for (const c of chunks) { p.set(c, o); o += c.length; }
+				ws.send(p);
+				st.credit--;
 			},
 		};
 		streams.set(id, st);
@@ -265,7 +286,7 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 					if (st.done) return;
 					st.out.push(u8.slice());
 					st.outBytes += u8.length;
-					if (!st.scheduled) { st.scheduled = true; queueMicrotask(st.pump); }
+					st.pump();
 				},
 				end() {},
 				destroy() { drop(id, st); },
