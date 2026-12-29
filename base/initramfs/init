@@ -152,10 +152,11 @@ bylabel() {
 }
 
 # The data disk: noatime, commit=1, discard if the device has it, 1 s dirty
-# expiry.
+# expiry. buffered_iomap: a file's new size is journaled only once its data is
+# written. Without it a file being appended to can end in zeros after a kill.
 if bylabel kwdata; then
 	d=$found
-	o=noatime,commit=1
+	o=noatime,commit=1,buffered_iomap
 	[ "$(cat /sys/class/block/${d#/dev/}/queue/discard_max_bytes 2>/dev/null)" -gt 0 ] 2>/dev/null && o=$o,discard
 	if mount -t ext4 -o $o "$d" /data; then
 		data=1
