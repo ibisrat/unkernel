@@ -651,6 +651,104 @@ test("Wisp backend: connections take turns, a packet each", async () => {
 	});
 });
 
+test("Wisp backend: an upload waits while the WebSocket is full, and others go ahead of it", async () => {
+	await withHeldWisp(1000, async (b, ws) => {
+		let drains = 0;
+		const key = collect(b, "192.0.2.2", 23);
+		const up = b.connect({ host: "192.0.2.1", port: 80 }, { onConnect() {}, onEnd() {}, onData() {}, onClose() {}, onDrain() { drains++; } });
+		for (let i = 0; i < 64; i++) up.write(new Uint8Array(64 * 1024));
+		await until(() => ws.sent.length > 0);
+		const first = ws.sent.length;
+		assert.ok(first < 32, `${first} of 64 packets sent`);
+		assert.equal(up.buffered, (64 - first) * 64 * 1024, "the rest is the guest's to wait for");
+		assert.equal(drains, 1);
+		ws.grant(2, 1000);   // more credit is not more room
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(ws.sent.length, first);
+		ws.grant(2, 0);      // nor is room more credit
+		ws.bufferedAmount = 0;
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(ws.sent.length, first);
+
+		ws.bufferedAmount = 5 << 20;
+		ws.grant(2, 1000);
+		key.h.write(new Uint8Array(1));
+		await until(() => { ws.bufferedAmount = 0; return ws.sent.some((p) => p.id === 1); });
+		assert.ok(ws.sent.findIndex((p) => p.id === 1) <= first + 1, "after one packet of the upload");
+		assert.ok(up.buffered > 0);
+
+		await until(() => { ws.bufferedAmount = 0; return up.buffered === 0; });
+		assert.equal(ws.sent.filter((p) => p.id === 2).length, 64);
+		assert.ok(drains > 2);
+	});
+});
+
+test("Wisp backend: UDP takes turns too: an upload does not drop it, and a flood of it holds up no one", async () => {
+	await withHeldWisp(1000, async (b, ws) => {
+		const flow = (host: string) => b.udp({ host, port: 53 }, { onMessage() {}, onClose() {} });
+		const up = collect(b, "192.0.2.1", 80), query = flow("192.0.2.2"), key = collect(b, "192.0.2.3", 23);
+		const floods = Array.from({ length: 40 }, () => flow("192.0.2.4"));
+		await until(() => ws.opened === 43);
+		ws.bufferedAmount = 0;
+		query.send(new Uint8Array(30));
+		assert.equal(ws.sent.splice(0).length, 1, "at once when nothing else waits");
+
+		for (let i = 0; i < 64; i++) up.h.write(new Uint8Array(64 * 1024));
+		await until(() => ws.sent.length > 0);
+		for (let i = 0; i < 20; i++) query.send(new Uint8Array(30));
+		query.close();
+		await until(() => { ws.bufferedAmount = 0; return ws.closed.has(2); });
+		assert.equal(ws.sent.slice(0, ws.closed.get(2)).filter((p) => p.id === 2).length, 20, "all ahead of the flow's CLOSE");
+		assert.ok(up.h.buffered > 0, "ahead of most of the upload");
+		await until(() => { ws.bufferedAmount = 0; return up.h.buffered === 0; });
+
+		// 4 MB at once, of 40 flows: more than may wait.
+		ws.sent.length = 0;
+		ws.bufferedAmount = 5 << 20;
+		for (let i = 0; i < 3000; i++) floods[i % 40]!.send(new Uint8Array(1400));
+		key.h.write(new Uint8Array(1));
+		await until(() => { ws.bufferedAmount = 0; return ws.sent.some((p) => p.id === 3); });
+		assert.ok(ws.sent.findIndex((p) => p.id === 3) <= 64 * 1024 / 1400, "after one turn of UDP");
+		const flood = () => ws.sent.reduce((n, p) => n + (p.id > 3 ? p.bytes : 0), 0);
+		await until(() => { ws.bufferedAmount = 0; return flood() > 1000 * 1024; });
+		await new Promise((r) => setTimeout(r, 50));
+		assert.ok(flood() <= 1025 * 1024, `${flood()} bytes of the flood sent`);
+	});
+});
+
+test("Wisp backend: closing with data still waiting drops that data only", async () => {
+	await withHeldWisp(1000, async (b, ws) => {
+		const gone = collect(b, "192.0.2.1", 80), kept = collect(b, "192.0.2.2", 80);
+		b.udp({ host: "192.0.2.3", port: 53 }, { onMessage() {}, onClose() { flow.send(new Uint8Array(30)); } });
+		const flow = b.udp({ host: "192.0.2.3", port: 54 }, { onMessage() {}, onClose() {} });
+		for (let i = 0; i < 64; i++) { gone.h.write(new Uint8Array(64 * 1024)); kept.h.write(new Uint8Array(64 * 1024)); }
+		await until(() => ws.sent.length > 0);
+		const before = ws.sent.filter((p) => p.id === 1).length;
+		gone.h.destroy();
+		await until(() => { ws.bufferedAmount = 0; return ws.sent.filter((p) => p.id === 2).length === 64; });
+		assert.equal(ws.sent.filter((p) => p.id === 1).length, before);
+
+		for (let i = 0; i < 200; i++) kept.h.write(new Uint8Array(64 * 1024));
+		await until(() => ws.sent.length > before + 64);
+		const sent = ws.sent.length;
+		assert.ok(kept.h.buffered > 0);
+		flow.send(new Uint8Array(30));
+		ws.readyState = 2;
+		ws.bufferedAmount = 0;
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(ws.sent.length, sent, "nothing goes to a closing WebSocket");
+		ws.close();
+		assert.match((await kept.closed)!.message, /connection closed/);
+
+		ws.readyState = 1;   // the next one
+		b.udp({ host: "192.0.2.3", port: 55 }, { onMessage() {}, onClose() {} }).send(new Uint8Array(30));
+		ws.grant(0, 1000);
+		await until(() => ws.sent.length > sent);
+		await new Promise((r) => setTimeout(r, 30));
+		assert.deepEqual(ws.sent.slice(sent).map((p) => p.id), [5], "nothing of the old connections");
+	});
+});
+
 test("Wisp handshake headers: none by default, `headers` sent as given", async () => {
 	const origins: Array<string | undefined> = [];
 	const srv = createHttpServer();

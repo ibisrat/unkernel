@@ -2719,11 +2719,17 @@ parts that are easy to get wrong.
   connected `dgram` socket per UDP flow) and `dns.lookup`. With
   `hostLoopback`, 10.0.2.2 goes to the host's 127.0.0.1.
 - `wispBackend()` multiplexes connections and UDP flows (stream type 2,
-  one DATA packet per datagram, no credit; dropped while the WebSocket
-  buffers more than 1 MiB) over one WebSocket to a Wisp v1 server. The
-  SDK names no server: the caller passes one (the page's is
-  `web/src/net.ts` DEFAULT_WISP_SERVERS, web.md). With several URLs, all
-  are opened at once and the first handshake wins. Logs carry the URLs.
+  one DATA packet per datagram, no credit) over one WebSocket to a Wisp v1
+  server. The connections, and all flows as one, send in turn, up to
+  64 KiB each, while the WebSocket buffers less than 512 KiB. The rest
+  waits: in its connection, which closes the guest's window, or as
+  datagrams, dropped past 1 MiB. The server's credit alone does not bound
+  an upload: a CONTINUE resets it whatever is still on its way, and what
+  the WebSocket holds is ahead of everything else. Bun's `bufferedAmount`
+  stays 0, so nothing waits for room there. The SDK names no server: the
+  caller passes one (the page's is `web/src/net.ts` DEFAULT_WISP_SERVERS,
+  web.md). With several URLs, all are opened at once and the first
+  handshake wins. Logs carry the URLs.
 - `headers` are sent with the handshake where the WebSocket takes them
   (Node, Deno, Bun; browsers ignore it). Node's WebSocket sends no Origin
   of its own, and the SDK adds none.

@@ -218,9 +218,14 @@ export async function withWisp(fn: (b: WispBackend, seen: { hosts: string[]; pac
 
 /** A WebSocket to a Wisp server that grants `credit` packets. What is sent stays in bufferedAmount until the test takes it out. */
 export class HeldWebSocket {
+	readyState = 1;
 	bufferedAmount = 0;
+	/** How many streams were opened. */
+	opened = 0;
 	/** The DATA packets sent: stream id and size. */
 	readonly sent: Array<{ id: number; bytes: number }> = [];
+	/** The streams closed, with how many DATA packets went before. */
+	readonly closed = new Map<number, number>();
 	onmessage?: (e: { data: ArrayBuffer }) => void;
 	onclose?: () => void;
 	constructor(credit: number) {
@@ -233,9 +238,12 @@ export class HeldWebSocket {
 	}
 	send(p: Uint8Array): void {
 		this.bufferedAmount += p.length;
-		if (p[0] === 0x02) this.sent.push({ id: new DataView(p.buffer).getUint32(1, true), bytes: p.length - 5 });
+		const id = new DataView(p.buffer).getUint32(1, true);
+		if (p[0] === 0x01) this.opened++;
+		else if (p[0] === 0x02) this.sent.push({ id, bytes: p.length - 5 });
+		else this.closed.set(id, this.sent.length);
 	}
-	close(): void { this.onclose?.(); }
+	close(): void { this.readyState = 3; this.onclose?.(); }
 }
 
 /** A Wisp backend over a HeldWebSocket. */
